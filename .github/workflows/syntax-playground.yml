@@ -85,8 +85,12 @@ jobs:
       - name: Set env var for LATER steps (GITHUB_ENV)
         run: echo "BUILD_LABEL=build-${{ github.run_number }}" >> "$GITHUB_ENV"
 
+      # Values written to GITHUB_ENV exist only at run time, so read them as shell
+      # variables ($BUILD_LABEL). ${{ env.BUILD_LABEL }} also works on GitHub, but the
+      # VS Code Actions extension warns "Context access might be invalid" because it
+      # only knows variables declared under env: in the YAML.
       - name: Read it in the next step
-        run: echo "BUILD_LABEL is $BUILD_LABEL (also ${{ env.BUILD_LABEL }})"
+        run: echo "BUILD_LABEL is $BUILD_LABEL"
 
       - name: Add a folder to PATH for later steps (GITHUB_PATH)
         run: |

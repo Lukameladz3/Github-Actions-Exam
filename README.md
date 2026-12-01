@@ -12,7 +12,8 @@ A small pet project for learning **GitHub Actions** for the KP1 qualification ex
   merged reports, GitHub Pages deploy, releases and a required-check summary job
 - extra workflows that demonstrate every syntax and logic feature the exam asks about
 
-📘 **Study guide (Google Sheet):** [GitHub Actions CI/CD Exam Prep (KP1) - Study Guide](https://docs.google.com/spreadsheets/d/1-1U3IBlWdePGDIryvQESEgLIKFe2qsYjd8MTkYCcdlA/edit)
+📘 **Study guide (Google Docs):** [GitHub Actions CI/CD Exam Prep (KP1) - Study Guide](https://docs.google.com/document/d/1hbEk0Reg-OAqfib1-3gQF5qXy_MpHLYbclXTjiay_t0/edit)
+(same content as a spreadsheet with progress tick boxes: [Google Sheets version](https://docs.google.com/spreadsheets/d/1-1U3IBlWdePGDIryvQESEgLIKFe2qsYjd8MTkYCcdlA/edit))
 
 ## Pipeline overview (`.github/workflows/ci.yml`)
 
