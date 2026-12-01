@@ -1,0 +1,73 @@
+# ---------------------------------------------------------------------------
+# COMPOSITE ACTION: bundles several steps into one reusable step.
+# Used from a workflow like:   - uses: ./.github/actions/setup-project
+#
+# Composite action rules worth remembering for the exam:
+#   * lives in its own folder with an action.yml (or action.yaml) file
+#   * `runs.using: composite`
+#   * every `run:` step MUST declare `shell:`
+#   * inputs are read with ${{ inputs.<name> }}; inputs are ALWAYS strings
+# ---------------------------------------------------------------------------
+name: 'Setup project'
+description: 'Install Node.js, npm dependencies (with cache) and Playwright browsers (with cache)'
+
+inputs:
+  node-version:
+    description: 'Node.js version to install'
+    required: false
+    default: '22'
+  browser:
+    description: 'Playwright browser to install (chromium | firefox | webkit)'
+    required: false
+    default: 'chromium'
+  install-browsers:
+    description: 'Set to "false" for API-only jobs that do not need a browser'
+    required: false
+    default: 'true'
+
+outputs:
+  playwright-version:
+    description: 'Installed Playwright version'
+    value: ${{ steps.pw.outputs.version }}
+  browsers-cache-hit:
+    description: 'true when browsers were restored from cache'
+    value: ${{ steps.browser-cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Node.js ${{ inputs.node-version }}
+      uses: actions/setup-node@v5
+      with:
+        node-version: ${{ inputs.node-version }}
+        # Caches ~/.npm keyed on package-lock.json -> faster `npm ci`
+        cache: npm
+
+    - name: Install npm dependencies
+      shell: bash
+      # `npm ci` = clean, reproducible install strictly from package-lock.json
+      run: npm ci
+
+    - name: Read Playwright version
+      id: pw
+      shell: bash
+      run: echo "version=$(npx playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Playwright browsers
+      id: browser-cache
+      if: inputs.install-browsers == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/ms-playwright
+        # Key changes when OS, Playwright version or browser changes -> new cache entry.
+        key: ${{ runner.os }}-playwright-${{ steps.pw.outputs.version }}-${{ inputs.browser }}
+
+    - name: Install browser + OS dependencies (cache miss)
+      if: inputs.install-browsers == 'true' && steps.browser-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: npx playwright install --with-deps ${{ inputs.browser }}
+
+    - name: Install only OS dependencies (cache hit)
+      if: inputs.install-browsers == 'true' && steps.browser-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: npx playwright install-deps ${{ inputs.browser }}

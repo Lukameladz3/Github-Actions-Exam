@@ -1,0 +1,359 @@
+# =============================================================================
+#  SYNTAX PLAYGROUND (manual only)
+#  Every job demonstrates one exam topic. Run it from Actions > Syntax playground
+#  > Run workflow, then read the logs next to this file.
+#
+#   1. env-and-contexts     variables, contexts, GITHUB_ENV / OUTPUT / PATH / STEP_SUMMARY,
+#                           workflow commands (group, mask, annotations)
+#   2. conditions           if:, operators, status functions, expression functions,
+#                           continue-on-error, outcome vs conclusion, bash if/case/loops
+#   3. matrix               matrix with include / exclude, per-entry continue-on-error
+#   4. shells               runs-on chosen by expression, bash / pwsh / python, working-directory
+#   5. producer > consumer  job outputs and a job that runs only when a condition is met
+#   6. services             service container (Redis) next to the job
+#   7. container            the whole job inside a Docker image
+#   8. final                always() job that inspects needs.*.result
+# =============================================================================
+name: Syntax playground
+
+on:
+  workflow_dispatch:
+    inputs:
+      greeting:
+        description: 'Any text (string input)'
+        type: string
+        default: 'Hello exam'
+      level:
+        description: 'Annotation level to print'
+        type: choice
+        options: [notice, warning, error]
+        default: notice
+      use_windows:
+        description: 'Run the shells job on Windows'
+        type: boolean
+        default: false
+      retries:
+        description: 'Loop count (number input)'
+        type: number
+        default: 3
+
+permissions:
+  contents: read
+
+# Precedence of env: step > job > workflow (the most specific wins).
+env:
+  SCOPE: workflow
+  APP_NAME: qa-todo-app
+
+jobs:
+  # ---------------------------------------------------------------------------
+  env-and-contexts:
+    name: '1. Env, contexts & workflow commands'
+    runs-on: ubuntu-latest
+    env:
+      SCOPE: job          # overrides workflow-level SCOPE
+    steps:
+      - name: Env precedence
+        env:
+          SCOPE: step       # overrides job-level SCOPE
+        run: |
+          echo "SCOPE=$SCOPE (step wins)"
+          echo "APP_NAME=$APP_NAME (inherited from workflow)"
+
+      - name: Default environment variables set by GitHub
+        run: |
+          echo "GITHUB_REPOSITORY=$GITHUB_REPOSITORY"
+          echo "GITHUB_REF=$GITHUB_REF  GITHUB_REF_NAME=$GITHUB_REF_NAME"
+          echo "GITHUB_SHA=$GITHUB_SHA"
+          echo "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
+          echo "GITHUB_RUN_ID=$GITHUB_RUN_ID  GITHUB_RUN_NUMBER=$GITHUB_RUN_NUMBER"
+          echo "RUNNER_OS=$RUNNER_OS  RUNNER_TEMP=$RUNNER_TEMP"
+          echo "CI=$CI"
+
+      - name: Dump contexts (toJSON) inside a collapsible log group
+        env:
+          GITHUB_CONTEXT: ${{ toJSON(github.event.inputs) }}
+          RUNNER_CONTEXT: ${{ toJSON(runner) }}
+        run: |
+          echo "::group::inputs"
+          echo "$GITHUB_CONTEXT"
+          echo "::endgroup::"
+          echo "::group::runner context"
+          echo "$RUNNER_CONTEXT"
+          echo "::endgroup::"
+
+      - name: Set env var for LATER steps (GITHUB_ENV)
+        run: echo "BUILD_LABEL=build-${{ github.run_number }}" >> "$GITHUB_ENV"
+
+      - name: Read it in the next step
+        run: echo "BUILD_LABEL is $BUILD_LABEL (also ${{ env.BUILD_LABEL }})"
+
+      - name: Add a folder to PATH for later steps (GITHUB_PATH)
+        run: |
+          mkdir -p "$HOME/my-tools"
+          printf '#!/bin/bash\necho "hello from my-tool"\n' > "$HOME/my-tools/my-tool"
+          chmod +x "$HOME/my-tools/my-tool"
+          echo "$HOME/my-tools" >> "$GITHUB_PATH"
+
+      - name: Use the tool from PATH
+        run: my-tool
+
+      - name: Step output (GITHUB_OUTPUT)
+        id: random
+        run: echo "number=$((RANDOM % 100))" >> "$GITHUB_OUTPUT"
+
+      - name: Use the step output
+        run: echo "Random number from previous step = ${{ steps.random.outputs.number }}"
+
+      - name: Mask a value in logs
+        run: |
+          TOKEN="not-a-real-secret-123"
+          echo "::add-mask::$TOKEN"
+          echo "The token is $TOKEN   <- printed as *** in the log"
+
+      - name: Annotations (notice / warning / error)
+        env:
+          LEVEL: ${{ inputs.level }}
+          GREETING: ${{ inputs.greeting }}
+        run: |
+          echo "::${LEVEL} title=Playground::${GREETING}"
+          echo "::notice file=playwright.config.ts,line=1::Annotation pointing at a file and line"
+
+      - name: Job summary (GITHUB_STEP_SUMMARY)
+        env:
+          GREETING: ${{ inputs.greeting }}   # user input -> env var, never inline in the script
+        run: |
+          echo "### Hello from the playground" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Greeting: $GREETING" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  conditions:
+    name: '2. Conditions & logical constructs'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Runs only for manual trigger (== operator)
+        if: github.event_name == 'workflow_dispatch'
+        run: echo "Triggered manually"
+
+      - name: Never runs on Windows (!= operator)
+        if: runner.os != 'Windows'
+        run: echo "Not Windows"
+
+      - name: AND / OR / NOT
+        if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) && !inputs.use_windows
+        run: echo "main or release branch AND use_windows is false"
+
+      - name: String functions
+        run: |
+          echo "contains:   ${{ contains(inputs.greeting, 'exam') }}"
+          echo "startsWith: ${{ startsWith(github.ref, 'refs/heads/') }}"
+          echo "endsWith:   ${{ endsWith(github.repository, 'Exam') }}"
+          echo "format:     ${{ format('{0}-{1}-{2}', env.APP_NAME, github.run_number, runner.os) }}"
+          echo "join:       ${{ join(fromJSON('["chromium","firefox","webkit"]'), ', ') }}"
+          echo "hashFiles:  ${{ hashFiles('package-lock.json') }}"
+
+      - name: Ternary-style expression (cond && a || b)
+        run: echo "Mode = ${{ github.ref == 'refs/heads/main' && 'production' || 'test' }}"
+
+      - name: contains() with an array (fromJSON)
+        if: contains(fromJSON('["main","develop"]'), github.ref_name)
+        run: echo "Branch is main or develop"
+
+      - name: Step that fails but does not fail the job
+        id: flaky
+        continue-on-error: true
+        run: |
+          echo "This step fails on purpose"
+          exit 1
+
+      - name: outcome vs conclusion
+        run: |
+          echo "outcome    = ${{ steps.flaky.outcome }}     (real result before continue-on-error)"
+          echo "conclusion = ${{ steps.flaky.conclusion }}  (result after continue-on-error)"
+
+      - name: Runs only when the previous flaky step failed
+        if: steps.flaky.outcome == 'failure'
+        run: echo "Fallback logic here (e.g. retry, cleanup, notify)"
+
+      - name: success() - default for every step
+        if: success()
+        run: echo "All previous steps succeeded (continue-on-error counts as success)"
+
+      - name: failure() - only after a failure
+        if: failure()
+        run: echo "You will NOT see this, nothing failed hard"
+
+      - name: always() - even if failed or cancelled
+        if: always()
+        run: echo "Cleanup step - always runs"
+
+      - name: '!cancelled() - like always() but respects Cancel'
+        if: ${{ !cancelled() }}
+        run: echo "Runs unless the workflow was cancelled"
+
+      - name: Bash logic (if / case / for / while / retry)
+        env:
+          RETRIES: ${{ inputs.retries }}
+        run: |
+          for browser in chromium firefox webkit; do
+            case "$browser" in
+              chromium) echo "$browser -> Chrome/Edge engine" ;;
+              firefox)  echo "$browser -> Gecko engine" ;;
+              *)        echo "$browser -> Safari engine" ;;
+            esac
+          done
+
+          attempt=1
+          until curl -sf https://api.github.com/zen; do
+            if (( attempt >= RETRIES )); then echo "giving up"; exit 1; fi
+            echo "retry $attempt"; attempt=$((attempt + 1)); sleep 2
+          done
+          echo
+
+          if [[ -f package.json ]]; then echo "package.json exists"; else echo "no package.json"; fi
+
+      - name: Step with its own timeout
+        timeout-minutes: 1
+        run: sleep 2 && echo "finished before the 1 minute timeout"
+
+  # ---------------------------------------------------------------------------
+  matrix:
+    name: '3. Matrix ${{ matrix.os }} / node ${{ matrix.node }}'
+    runs-on: ${{ matrix.os }}
+    # A matrix entry marked experimental may fail without failing the run.
+    continue-on-error: ${{ matrix.experimental == true }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [20, 22]
+        exclude:
+          # remove one combination -> 3 jobs instead of 4
+          - os: windows-latest
+            node: 20
+        include:
+          # add a key to an EXISTING combination
+          - os: ubuntu-latest
+            node: 22
+            coverage: true
+          # add a NEW combination
+          - os: ubuntu-latest
+            node: 24
+            experimental: true
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --version
+      - name: Only for the combination that got coverage=true
+        if: matrix.coverage
+        run: echo "Coverage would be collected here"
+      - name: Windows-only step (PowerShell)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Write-Host "Running on $env:RUNNER_OS with PowerShell $($PSVersionTable.PSVersion)"
+
+  # ---------------------------------------------------------------------------
+  shells:
+    name: '4. Shells & working directory'
+    # Expression picks the runner (ternary style)
+    runs-on: ${{ inputs.use_windows && 'windows-latest' || 'ubuntu-latest' }}
+    defaults:
+      run:
+        shell: bash               # bash exists on Windows runners too (Git Bash)
+        working-directory: tests  # every run step starts in ./tests
+    steps:
+      - uses: actions/checkout@v5
+      - name: Default working directory
+        run: pwd && ls
+      - name: Override working directory for one step
+        working-directory: .github/workflows
+        run: ls
+      - name: PowerShell step
+        shell: pwsh
+        run: Get-ChildItem | Select-Object -First 3 Name
+      - name: Python step
+        shell: python
+        run: |
+          import os, platform
+          print("Python on", platform.system(), "in", os.getcwd())
+
+  # ---------------------------------------------------------------------------
+  producer:
+    name: '5a. Producer (job outputs)'
+    runs-on: ubuntu-latest
+    outputs:
+      should_deploy: ${{ steps.decide.outputs.should_deploy }}
+      version: ${{ steps.decide.outputs.version }}
+    steps:
+      - id: decide
+        run: |
+          echo "version=1.0.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          if [[ "${{ github.ref_name }}" == "main" ]]; then
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  consumer:
+    name: '5b. Consumer (runs only if producer says so)'
+    needs: producer
+    if: needs.producer.outputs.should_deploy == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Deploying version ${{ needs.producer.outputs.version }}"
+
+  # ---------------------------------------------------------------------------
+  services:
+    name: '6. Service container (Redis)'
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        # Job waits until the health check passes
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+    steps:
+      - name: Talk to Redis on localhost:6379
+        run: |
+          printf 'PING\r\n' | nc -q 1 localhost 6379
+          printf 'SET exam passed\r\nGET exam\r\n' | nc -q 1 localhost 6379
+
+  # ---------------------------------------------------------------------------
+  container:
+    name: '7. Job inside a container'
+    runs-on: ubuntu-latest
+    container:
+      image: node:22-alpine
+      env:
+        INSIDE: container
+    steps:
+      - run: |
+          echo "Running in $INSIDE"
+          node --version
+          cat /etc/os-release | head -n 2
+
+  # ---------------------------------------------------------------------------
+  final:
+    name: '8. Final (always)'
+    needs: [env-and-contexts, conditions, matrix, shells, consumer, services, container]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Results of all needed jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS"
+          echo "consumer result: ${{ needs.consumer.result }} (skipped when not on main)"
+      - name: Fail if something failed
+        if: contains(needs.*.result, 'failure')
+        run: exit 1

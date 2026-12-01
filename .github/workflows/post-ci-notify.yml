@@ -1,0 +1,36 @@
+# =============================================================================
+#  WORKFLOW CHAINING with `workflow_run`
+#  Starts AFTER the "CI - Build & Playwright Tests" workflow finishes.
+#  Use case: notifications, deployments or reporting that must run with
+#  default-branch permissions even when CI was started from a fork PR.
+# =============================================================================
+name: Post-CI notification
+
+on:
+  workflow_run:
+    workflows: ['CI - Build & Playwright Tests']   # must match the other workflow's `name:`
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: CI passed
+        if: github.event.workflow_run.conclusion == 'success'
+        run: echo "::notice title=CI passed::Run ${{ github.event.workflow_run.html_url }} succeeded"
+
+      - name: CI failed
+        if: github.event.workflow_run.conclusion == 'failure'
+        run: echo "::warning title=CI failed::Run ${{ github.event.workflow_run.html_url }} failed"
+
+      - name: List artifacts of the finished run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}/artifacts" \
+            --jq '.artifacts[] | "\(.name)  \(.size_in_bytes) bytes"'

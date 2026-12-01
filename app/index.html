@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QA Todo App</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="container">
+    <h1 data-testid="app-title">QA Todo App</h1>
+    <p class="build-info" data-testid="build-info">Build: <span id="build-version">local</span></p>
+
+    <!-- LOGIN SECTION -->
+    <section id="login-section" data-testid="login-section">
+      <h2>Login</h2>
+      <form id="login-form" novalidate>
+        <label for="username">Username</label>
+        <input id="username" name="username" data-testid="username" autocomplete="username" />
+
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" data-testid="password" autocomplete="current-password" />
+
+        <button type="submit" data-testid="login-button">Log in</button>
+        <p id="login-error" class="error" data-testid="login-error" role="alert" hidden></p>
+      </form>
+      <p class="hint">Demo credentials: <code>qa_user</code> / <code>secret123</code></p>
+    </section>
+
+    <!-- TODO SECTION (visible after login) -->
+    <section id="todo-section" data-testid="todo-section" hidden>
+      <div class="row">
+        <h2>Welcome, <span id="welcome-name" data-testid="welcome-name"></span>!</h2>
+        <button id="logout-button" data-testid="logout-button" class="secondary">Log out</button>
+      </div>
+
+      <form id="todo-form">
+        <input id="todo-input" data-testid="todo-input" placeholder="What needs to be tested?" />
+        <button type="submit" data-testid="add-todo">Add</button>
+      </form>
+      <p id="todo-error" class="error" data-testid="todo-error" role="alert" hidden></p>
+
+      <ul id="todo-list" data-testid="todo-list"></ul>
+      <p data-testid="todo-counter"><span id="todo-count">0</span> item(s) left</p>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

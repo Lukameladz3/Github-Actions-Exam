@@ -1,0 +1,97 @@
+# =============================================================================
+#  REUSABLE WORKFLOW (on: workflow_call)
+#  A whole workflow that other workflows call like a function:
+#
+#    jobs:
+#      e2e:
+#        uses: ./.github/workflows/reusable-playwright.yml
+#        with:
+#          project: firefox
+#        secrets: inherit
+#
+#  Differences from a composite action (exam favourite):
+#    * reusable workflow = one or more JOBS (own runners, can use matrix, environments, secrets)
+#    * composite action  = a list of STEPS that runs inside the caller's job
+# =============================================================================
+name: Reusable - Playwright run
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: 'Playwright project: chromium | firefox | webkit | api'
+        type: string
+        required: true
+      grep:
+        description: 'Optional tag filter, e.g. @smoke'
+        type: string
+        required: false
+        default: ''
+      node-version:
+        type: string
+        required: false
+        default: '22'
+    secrets:
+      SLACK_WEBHOOK_URL:
+        description: 'Optional secret, shows how secrets are passed into a reusable workflow'
+        required: false
+    outputs:
+      tests-outcome:
+        description: 'success or failure of the test step'
+        value: ${{ jobs.run-tests.outputs.outcome }}
+
+permissions:
+  contents: read
+
+jobs:
+  run-tests:
+    name: 'Playwright ${{ inputs.project }}'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      outcome: ${{ steps.tests.outcome }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup project
+        uses: ./.github/actions/setup-project
+        with:
+          node-version: ${{ inputs.node-version }}
+          browser: ${{ inputs.project }}
+          install-browsers: ${{ inputs.project != 'api' }}
+
+      - name: Build app
+        run: npm run build
+
+      - name: Run tests
+        id: tests
+        env:
+          APP_DIR: dist
+          GREP: ${{ inputs.grep }}
+        run: |
+          if [[ -n "$GREP" ]]; then
+            npx playwright test --project="${{ inputs.project }}" --grep "$GREP" --reporter=list,html
+          else
+            npx playwright test --project="${{ inputs.project }}" --reporter=list,html
+          fi
+
+      - name: Upload HTML report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: nightly-report-${{ inputs.project }}
+          path: playwright-report/
+          retention-days: 7
+
+      - name: Notify (only if the secret exists)
+        if: failure()
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          if [[ -z "$SLACK_WEBHOOK_URL" ]]; then
+            echo "No SLACK_WEBHOOK_URL secret configured, skipping notification"
+            exit 0
+          fi
+          curl -sS -X POST -H 'Content-type: application/json' \
+            --data "{\"text\":\"Nightly ${{ inputs.project }} tests failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}" \
+            "$SLACK_WEBHOOK_URL"

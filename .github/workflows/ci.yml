@@ -1,0 +1,420 @@
+# =============================================================================
+#  MAIN CI/CD PIPELINE (multi-stage)
+#
+#   Stage 0  prepare  ─┐                    decides WHAT to test (dynamic matrix)
+#   Stage 1  build    ─┼─> Stage 2 test ──> Stage 3 report ──> Stage 4 deploy-report (Pages)
+#                      │   (matrix x shards)                └─> Stage 5 release (only on v* tags)
+#                      └──────────────────────────────────────> Stage 6 summary (always runs)
+#
+#  Artifacts transferred between jobs:
+#    build  --(app-build)----------->  test, release
+#    test   --(blob-report-*)------->  report
+#    report --(playwright-html-report)-> deploy-report
+# =============================================================================
+
+# Name shown in the Actions tab list of workflows.
+name: CI - Build & Playwright Tests
+
+# Title of each individual run (expressions allowed).
+run-name: "CI #${{ github.run_number }} | ${{ github.event_name }} on ${{ github.ref_name }} by @${{ github.actor }}"
+
+# -----------------------------------------------------------------------------
+# TRIGGERS: which events start the pipeline
+# -----------------------------------------------------------------------------
+on:
+  push:
+    branches: [main, 'release/**']   # glob patterns are allowed
+    tags: ['v*.*.*']                 # pushing tag v1.0.0 also runs the pipeline (and the release job)
+    paths-ignore:                    # do not waste minutes on documentation-only commits
+      - '**.md'
+      - 'docs/**'
+
+  pull_request:
+    branches: [main]                 # PRs that TARGET main
+    types: [opened, synchronize, reopened]
+
+  # Manual run from the Actions tab ("Run workflow" button), GitHub CLI or REST API.
+  workflow_dispatch:
+    inputs:
+      test_suite:
+        description: 'Which tests to run'
+        type: choice
+        options: [all, smoke, regression]
+        default: all
+      browser:
+        description: 'Browser(s) to run UI tests in'
+        type: choice
+        options: [chromium, firefox, webkit, all]
+        default: chromium
+      base_url:
+        description: 'Optional: run tests against this URL instead of the locally started app'
+        type: string
+        required: false
+        default: ''
+      debug:
+        description: 'Verbose Playwright logs (DEBUG=pw:api)'
+        type: boolean
+        default: false
+
+# -----------------------------------------------------------------------------
+# GITHUB_TOKEN permissions: least privilege by default, jobs ask for more.
+# -----------------------------------------------------------------------------
+permissions:
+  contents: read
+
+# -----------------------------------------------------------------------------
+# CONCURRENCY: a new push to the same branch/PR cancels the old, still-running run.
+# Runs on main are not cancelled (so every main commit gets a full result).
+# -----------------------------------------------------------------------------
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# -----------------------------------------------------------------------------
+# Workflow-level environment variables (visible to every job and step).
+# -----------------------------------------------------------------------------
+env:
+  NODE_VERSION: '22'
+
+# Default settings for every `run:` step in every job.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # ===========================================================================
+  # STAGE 0: PREPARE - logic that decides what the test stage will run
+  # ===========================================================================
+  prepare:
+    name: '0. Prepare test plan'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Job outputs: how one job passes small strings to the jobs that `need` it.
+    outputs:
+      projects: ${{ steps.plan.outputs.projects }}
+      grep: ${{ steps.plan.outputs.grep }}
+    steps:
+      - name: Show run context
+        run: |
+          echo "Event:      ${{ github.event_name }}"
+          echo "Ref:        ${{ github.ref }}  (type: ${{ github.ref_type }})"
+          echo "SHA:        ${{ github.sha }}"
+          echo "Actor:      ${{ github.actor }}"
+          echo "Runner OS:  ${{ runner.os }} / ${{ runner.arch }}"
+          echo "Run:        ${{ github.run_id }} attempt ${{ github.run_attempt }}"
+
+      - name: Build dynamic test plan
+        id: plan
+        # SECURITY: user-controlled values go through env vars, never straight
+        # into the script with ${{ }} (that would allow script injection).
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_BROWSER: ${{ inputs.browser }}
+          INPUT_SUITE: ${{ inputs.test_suite }}
+        run: |
+          # --- if / elif / else: choose browsers depending on the trigger ---
+          if [[ "$EVENT" == "workflow_dispatch" ]]; then
+            if [[ "$INPUT_BROWSER" == "all" ]]; then
+              projects='["chromium","firefox","webkit"]'
+            else
+              projects="[\"$INPUT_BROWSER\"]"
+            fi
+          elif [[ "$EVENT" == "pull_request" ]]; then
+            projects='["chromium"]'                 # fast feedback on PRs
+          else
+            projects='["chromium","firefox"]'      # push to main / tags: wider coverage
+          fi
+
+          # --- case: translate the suite name into a Playwright --grep tag ---
+          case "$INPUT_SUITE" in
+            smoke)      grep='@smoke' ;;
+            regression) grep='@regression' ;;
+            *)          grep='' ;;                 # all tests
+          esac
+
+          echo "projects=$projects" >> "$GITHUB_OUTPUT"
+          echo "grep=$grep"         >> "$GITHUB_OUTPUT"
+
+          # Job summary (Markdown shown on the run page)
+          {
+            echo "### Test plan"
+            echo "- Browsers: \`$projects\` (+ api)"
+            echo "- Filter: \`${grep:-none (all tests)}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ===========================================================================
+  # STAGE 1: BUILD + STATIC CHECKS  (runs in parallel with `prepare`)
+  # ===========================================================================
+  build:
+    name: '1. Build & static checks'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript type check
+        run: npm run typecheck
+
+      - name: Guard against focused tests (test.only)
+        run: |
+          if grep -rnE "test\.only|describe\.only" tests/; then
+            echo "::error title=Focused test found::Remove test.only / describe.only before merging"
+            exit 1
+          fi
+          echo "No focused tests found"
+
+      - name: Build application
+        run: npm run build
+
+      # ARTIFACT UPLOAD: files survive after this job's runner is destroyed,
+      # other jobs in the same run download them by name.
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: app-build
+          path: dist/
+          retention-days: 7          # default is 90 (configurable in repo settings)
+          if-no-files-found: error   # fail loudly instead of uploading nothing
+
+  # ===========================================================================
+  # STAGE 2: TEST - matrix (browser x shard) running in parallel
+  # ===========================================================================
+  test:
+    name: '2. Test ${{ matrix.project }} (shard ${{ matrix.shardIndex }}/${{ matrix.shardTotal }})'
+    needs: [prepare, build]          # waits for both jobs; gets access to needs.prepare.outputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false               # let other browsers finish even if one fails
+      max-parallel: 6
+      matrix:
+        project: ${{ fromJSON(needs.prepare.outputs.projects) }}   # dynamic matrix
+        shardIndex: [1, 2]
+        shardTotal: [2]
+        include:
+          # `include` adds a combination that is not part of the matrix above:
+          # API tests need no browser and are fast, so one shard is enough.
+          - project: api
+            shardIndex: 1
+            shardTotal: 1
+    env:
+      APP_DIR: dist                  # server.js serves the downloaded build
+      BASE_URL: ${{ inputs.base_url }}
+      # Unique blob file name per job, otherwise report-1.zip from chromium and
+      # firefox would overwrite each other when the report job merges them.
+      PLAYWRIGHT_BLOB_OUTPUT_NAME: report-${{ matrix.project }}-${{ matrix.shardIndex }}.zip
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      # Local composite action (see .github/actions/setup-project/action.yml)
+      - name: Setup Node, dependencies and browser
+        id: setup
+        uses: ./.github/actions/setup-project
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          browser: ${{ matrix.project }}
+          install-browsers: ${{ matrix.project != 'api' }}
+
+      # ARTIFACT DOWNLOAD: get exactly what the build job produced.
+      - name: Download build artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: app-build
+          path: dist
+
+      - name: Run Playwright tests
+        env:
+          GREP: ${{ needs.prepare.outputs.grep }}
+          DEBUG_INPUT: ${{ inputs.debug }}
+        run: |
+          echo "Playwright ${{ steps.setup.outputs.playwright-version }}, browser cache hit: ${{ steps.setup.outputs.browsers-cache-hit || 'n/a' }}"
+          args=(--project="${{ matrix.project }}" --shard="${{ matrix.shardIndex }}/${{ matrix.shardTotal }}" --pass-with-no-tests)
+          if [[ -n "$GREP" ]]; then
+            args+=(--grep "$GREP")
+          fi
+          # runner.debug is "1" when the run was re-run with "Enable debug logging"
+          if [[ "$DEBUG_INPUT" == "true" || "${{ runner.debug }}" == "1" ]]; then
+            export DEBUG=pw:api
+          fi
+          npx playwright test "${args[@]}"
+
+      # !cancelled() = run even if tests failed, but not if the run was cancelled.
+      - name: Upload blob report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: blob-report-${{ matrix.project }}-${{ matrix.shardIndex }}
+          path: blob-report/
+          retention-days: 1          # only needed until the report job merges it
+
+      # failure() = only when a previous step failed: keep traces/videos/screenshots.
+      - name: Upload traces and screenshots
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: test-results-${{ matrix.project }}-${{ matrix.shardIndex }}
+          path: test-results/
+          retention-days: 7
+
+  # ===========================================================================
+  # STAGE 3: REPORT - fan-in: merge all shard reports into one HTML + JUnit
+  # ===========================================================================
+  report:
+    name: '3. Merge test reports'
+    needs: [test]
+    # Run even when tests failed (that is exactly when you want the report).
+    if: ${{ !cancelled() && needs.test.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      total: ${{ steps.summary.outputs.total }}
+      passed: ${{ steps.summary.outputs.passed }}
+      failed: ${{ steps.summary.outputs.failed }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - run: npm ci
+
+      # pattern + merge-multiple: download every blob-report-* artifact into ONE folder.
+      - name: Download all blob reports
+        uses: actions/download-artifact@v5
+        with:
+          pattern: blob-report-*
+          path: all-blob-reports
+          merge-multiple: true
+
+      - name: Merge into HTML and JUnit reports
+        env:
+          PLAYWRIGHT_JUNIT_OUTPUT_NAME: results.xml
+        run: npx playwright merge-reports --reporter html,junit ./all-blob-reports
+
+      - name: Write test summary
+        id: summary
+        run: node scripts/junit-summary.js results.xml
+
+      - name: Upload HTML report
+        uses: actions/upload-artifact@v5
+        with:
+          name: playwright-html-report
+          path: playwright-report/
+          retention-days: 14
+
+      - name: Upload JUnit XML
+        uses: actions/upload-artifact@v5
+        with:
+          name: junit-results
+          path: results.xml
+          retention-days: 14
+
+  # ===========================================================================
+  # STAGE 4: DEPLOY the HTML report to GitHub Pages (CD part of CI/CD)
+  # Turn on: Settings > Pages > Source = "GitHub Actions",
+  #          Settings > Secrets and variables > Actions > Variables: DEPLOY_REPORT = true
+  # ===========================================================================
+  deploy-report:
+    name: '4. Deploy report to GitHub Pages'
+    needs: [report]
+    # Implicit success() would also look at the FAILED test job and skip deploy,
+    # so we check the direct dependency explicitly.
+    if: >-
+      !cancelled()
+      && needs.report.result == 'success'
+      && github.ref == 'refs/heads/main'
+      && github.event_name != 'pull_request'
+      && vars.DEPLOY_REPORT == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write         # deploy to Pages
+      id-token: write      # OIDC token used by deploy-pages
+    environment:
+      name: github-pages   # environments can require approvals / limit branches
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download HTML report
+        uses: actions/download-artifact@v5
+        with:
+          name: playwright-html-report
+          path: report
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: report
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  # ===========================================================================
+  # STAGE 5: RELEASE - only when a version tag (v1.2.3) is pushed and tests passed
+  # ===========================================================================
+  release:
+    name: '5. Create GitHub Release'
+    needs: [build, test]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write      # needed to create a release
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: app-build
+          path: dist
+
+      - name: Package build
+        run: cd dist && zip -r ../qa-todo-app-${{ github.ref_name }}.zip .
+
+      - name: Create release with GitHub CLI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # automatic token, no setup needed
+        run: |
+          gh release create "${{ github.ref_name }}" "qa-todo-app-${{ github.ref_name }}.zip" \
+            --repo "${{ github.repository }}" --title "Release ${{ github.ref_name }}" --generate-notes
+
+  # ===========================================================================
+  # STAGE 6: SUMMARY - always runs; single job to mark as "required" in branch protection
+  # ===========================================================================
+  summary:
+    name: '6. Pipeline summary'
+    needs: [prepare, build, test, report]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Write summary
+        run: |
+          {
+            echo "## Pipeline result"
+            echo "| Job | Result |"
+            echo "|-----|--------|"
+            echo "| prepare | ${{ needs.prepare.result }} |"
+            echo "| build   | ${{ needs.build.result }} |"
+            echo "| test    | ${{ needs.test.result }} |"
+            echo "| report  | ${{ needs.report.result }} |"
+            echo ""
+            echo "Tests: total ${{ needs.report.outputs.total || 0 }}, passed ${{ needs.report.outputs.passed || 0 }}, failed ${{ needs.report.outputs.failed || 0 }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail if any stage failed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: |
+          echo "::error::At least one stage failed or was cancelled"
+          exit 1

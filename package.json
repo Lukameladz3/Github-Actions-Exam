@@ -1,0 +1,26 @@
+{
+  "name": "qa-todo-app-gha",
+  "version": "1.0.0",
+  "description": "Pet project for learning GitHub Actions CI/CD with Playwright TypeScript tests",
+  "private": true,
+  "scripts": {
+    "start": "node server/server.js",
+    "build": "node scripts/build.js",
+    "typecheck": "tsc --noEmit",
+    "test": "playwright test",
+    "test:smoke": "playwright test --grep @smoke",
+    "test:regression": "playwright test --grep @regression",
+    "test:api": "playwright test --project=api",
+    "test:chromium": "playwright test --project=chromium --project=api",
+    "report": "playwright show-report"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}

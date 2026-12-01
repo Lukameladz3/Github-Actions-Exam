@@ -1,0 +1,41 @@
+# =============================================================================
+#  NIGHTLY REGRESSION: scheduled run that CALLS the reusable workflow in a matrix
+# =============================================================================
+name: Nightly regression
+
+on:
+  schedule:
+    # cron in UTC: minute hour day-of-month month day-of-week
+    # 02:00 UTC, Monday to Friday. Scheduled runs use the DEFAULT branch.
+    - cron: '0 2 * * 1-5'
+  workflow_dispatch:   # also allow a manual run (handy to test the schedule)
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    name: Regression
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium, firefox, webkit, api]
+    # Calling a reusable workflow: `uses` at JOB level (not step level).
+    uses: ./.github/workflows/reusable-playwright.yml
+    with:
+      project: ${{ matrix.project }}
+      grep: '@regression'
+    secrets: inherit     # pass all repository/org secrets to the called workflow
+
+  report-status:
+    name: Report status
+    needs: regression
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Summary
+        run: |
+          echo "## Nightly regression: ${{ needs.regression.result }}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "${{ needs.regression.result }}" != "success" ]]; then
+            echo "::warning title=Nightly regression::At least one browser failed, check the nightly-report-* artifacts"
+          fi
