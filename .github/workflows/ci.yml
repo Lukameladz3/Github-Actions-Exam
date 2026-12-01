@@ -360,7 +360,7 @@ jobs:
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 
   # ===========================================================================
   # STAGE 5: RELEASE - only when a version tag (v1.2.3) is pushed and tests passed
