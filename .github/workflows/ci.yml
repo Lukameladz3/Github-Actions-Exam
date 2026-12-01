@@ -179,7 +179,7 @@ jobs:
       # ARTIFACT UPLOAD: files survive after this job's runner is destroyed,
       # other jobs in the same run download them by name.
       - name: Upload build artifact
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: app-build
           path: dist/
@@ -252,7 +252,7 @@ jobs:
       # !cancelled() = run even if tests failed, but not if the run was cancelled.
       - name: Upload blob report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: blob-report-${{ matrix.project }}-${{ matrix.shardIndex }}
           path: blob-report/
@@ -261,7 +261,7 @@ jobs:
       # failure() = only when a previous step failed: keep traces/videos/screenshots.
       - name: Upload traces and screenshots
         if: failure()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: test-results-${{ matrix.project }}-${{ matrix.shardIndex }}
           path: test-results/
@@ -309,14 +309,14 @@ jobs:
         run: node scripts/junit-summary.js results.xml
 
       - name: Upload HTML report
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-html-report
           path: playwright-report/
           retention-days: 14
 
       - name: Upload JUnit XML
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: junit-results
           path: results.xml
