@@ -228,7 +228,7 @@ jobs:
 
       # ARTIFACT DOWNLOAD: get exactly what the build job produced.
       - name: Download build artifact
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           name: app-build
           path: dist
@@ -293,7 +293,7 @@ jobs:
 
       # pattern + merge-multiple: download every blob-report-* artifact into ONE folder.
       - name: Download all blob reports
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           pattern: blob-report-*
           path: all-blob-reports
@@ -348,7 +348,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Download HTML report
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           name: playwright-html-report
           path: report
@@ -374,7 +374,7 @@ jobs:
     permissions:
       contents: write      # needed to create a release
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: app-build
           path: dist
